@@ -1,19 +1,22 @@
 #!/usr/bin/env python3
-"""Remote power control for the workstation over ntfy.sh, via the BMC's Redfish API.
+"""Remote power control over ntfy.sh: the workstation via its BMC, the gaming PC via Wake-on-LAN.
 
 Polls a private ntfy topic for commands and answers on a second topic. Every 30
 minutes, and on a `report` command, it also publishes a status snapshot to a
 third topic for the laptop dashboard. Outbound HTTPS only.
 
-Commands: status | on | off (graceful) | forceoff | report
+Workstation: status | on | off (graceful) | forceoff
+Gaming PC: pc-status | pc-on
+Dashboard: report
 Commands arrive signed as "<command> <unix time> <hex HMAC-SHA256 of the first two>",
 keyed with CMD_KEY from the config. Unsigned, stale or replayed ones are rejected,
-so knowing the topic name isn't enough to switch the workstation.
+so knowing the topic name isn't enough to switch anything.
 Local use: ws-remote.py <command>   or   ws-remote.py snapshot  (print, don't publish)
 """
 import hashlib
 import hmac
 import json
+import socket
 import subprocess
 import sys
 import time
@@ -27,6 +30,11 @@ BMC_SYSTEM_URL = "https://192.168.69.33/redfish/v1/Systems/Self"
 BMC_THERMAL_URL = "https://192.168.69.33/redfish/v1/Chassis/Self/Thermal"
 BMC_OK_CODES = ("200", "202", "204")
 RESET_TYPES = {"on": "On", "off": "GracefulShutdown", "forceoff": "ForceOff"}
+PC_CONFIG_KEYS = ("PC_MAC", "PC_HOST", "PC_BROADCAST")
+APOLLO_PORT = 47989  # open once Moonlight can connect, which is when the PC is useful
+APOLLO_TIMEOUT_S = 3
+WOL_PORT = 9
+WOL_PACKETS = 3  # UDP broadcast, so send a few in case one gets lost
 NTFY_URL = "https://ntfy.sh"
 NTFY_MAX_MESSAGE_BYTES = 4096  # bigger messages become attachments
 POLL_INTERVAL_S = 30
@@ -97,12 +105,60 @@ def bmc_reset(reset_type, pubkey_pin):
                 BMC_SYSTEM_URL + "/Actions/ComputerSystem.Reset"], body)
 
 
-def run_command(command, pubkey_pin):
+def magic_packet(mac):
+    return b"\xff" * 6 + bytes.fromhex(mac.replace(":", "")) * 16
+
+
+def send_wake_signal(mac, broadcast):
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
+        for _ in range(WOL_PACKETS):
+            sock.sendto(magic_packet(mac), (broadcast, WOL_PORT))
+
+
+def apollo_answers(host):
+    try:
+        with socket.create_connection((host, APOLLO_PORT), timeout=APOLLO_TIMEOUT_S):
+            return True
+    except OSError:
+        return False
+
+
+def pc_status(config):
+    if apollo_answers(config["PC_HOST"]):
+        return "PC is on (Apollo answers)"
+    return "PC is not answering (off, still booting, or Apollo isn't running)"
+
+
+def pc_on(config):
+    if apollo_answers(config["PC_HOST"]):
+        return "PC is already on"
+    try:
+        send_wake_signal(config["PC_MAC"], config["PC_BROADCAST"])
+    except (OSError, ValueError) as error:
+        return f"pc-on failed: {error}"
+    return "wake signal sent"
+
+
+PC_COMMANDS = {"pc-status": pc_status, "pc-on": pc_on}
+
+
+def run_pc_command(command, config):
+    missing = [key for key in PC_CONFIG_KEYS if not config.get(key)]
+    if missing:
+        return f"PC not configured: {', '.join(missing)} missing"
+    return PC_COMMANDS[command](config)
+
+
+def run_command(command, config):
+    if command in PC_COMMANDS:
+        return run_pc_command(command, config)
+    pubkey_pin = config["BMC_PUBKEY_PIN"]
     if command == "status":
         return f"workstation is {bmc_power_state(pubkey_pin)}"
     reset_type = RESET_TYPES.get(command)
     if reset_type is None:
-        return f"unknown command {command!r} (use: status, on, off, forceoff, report)"
+        return f"unknown command {command!r} (use: status, on, off, forceoff, report, pc-status, pc-on)"
     code = bmc_reset(reset_type, pubkey_pin)
     if code not in BMC_OK_CODES:
         return f"{command} failed: BMC returned HTTP {code}"
@@ -202,7 +258,7 @@ def handle_message(config, command):
     if command == "report":
         publish_snapshot(config)
         return "report published"
-    return run_command(command, config["BMC_PUBKEY_PIN"])
+    return run_command(command, config)
 
 
 def serve(config):
@@ -243,7 +299,7 @@ def main():
         print(encode_snapshot(build_snapshot(config["BMC_PUBKEY_PIN"])))
         return 0
     if len(sys.argv) > 1:
-        print(run_command(sys.argv[1], config["BMC_PUBKEY_PIN"]))
+        print(run_command(sys.argv[1], config))
         return 0
     if not config.get("CMD_KEY"):
         log(f"CMD_KEY is not set in {CONFIG_PATH}, refusing to take commands")

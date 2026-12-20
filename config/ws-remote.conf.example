@@ -7,5 +7,10 @@ STATUS_TOPIC=ws-change-me-as-well
 CMD_KEY=change-me
 # Wyse only: base64 sha256 of the BMC public key, see README
 BMC_PUBKEY_PIN=change-me
-# Laptop only: the workstation's Tailscale IP
+# Wyse only: the gaming PC's Ethernet MAC, reserved LAN address, and the LAN's broadcast address
+PC_MAC=02:00:00:00:00:01
+PC_HOST=192.168.69.10
+PC_BROADCAST=192.168.69.255
+# Laptop only: the Tailscale IPs of the workstation and the gaming PC
 WS_TAILSCALE_HOST=100.64.0.1
+PC_TAILSCALE_HOST=100.64.0.2

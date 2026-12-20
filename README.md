@@ -18,6 +18,8 @@ flowchart LR
         rt --- wyse["Wyse 5070"]
         rt --- sw["switch"] --- ws["workstation"]
         sw --- bmc["workstation BMC"]
+        sw --- pc["gaming PC"]
+        wyse -- "Wake-on-LAN" --> pc
         wyse -- "Redfish: ComputerSystem.Reset" --> bmc
         wyse -- "ubus JSON-RPC: wifi restart, reboot" --> rt
     end
@@ -26,8 +28,9 @@ flowchart LR
 | Path | What it is |
 |---|---|
 | `wyse/room-watchdog.py` | Uplink watchdog, run by `wyse/room-watchdog.service`. |
-| `wyse/ws-remote.py` | Polls ntfy for `status`/`on`/`off`/`forceoff`/`report`, calls the BMC's Redfish API, replies on a second topic, and publishes a status snapshot to a third. Run by `wyse/ws-remote.service`. |
+| `wyse/ws-remote.py` | Polls ntfy for signed commands, calls the BMC's Redfish API for the workstation or sends a Wake-on-LAN packet to the gaming PC, replies on a second topic, and publishes a status snapshot to a third. Run by `wyse/ws-remote.service`. |
 | `laptop/ws.fish` | The client: `ws on` sends the command, waits for the reply, then waits until the workstation answers over Tailscale. |
+| `laptop/pc.fish` | The same for the gaming PC: `pc on` waits until Moonlight can connect, `pc status` says whether it answers. |
 | `workstation/ws-status-push.*` | Publishes the workstation's own snapshot (GPU, disk, services, desktop session) at boot and every 30 minutes. |
 | `dashboard/` | `homelab`, a Textual TUI on the laptop that shows the latest snapshots. |
 | `config/*.example` | Placeholder config. The real files are root-only and not in this repo. |
@@ -76,6 +79,12 @@ Commands are signed: `on 1761380000 <HMAC-SHA256 of "on 1761380000">`, with a ke
 
 The BMC account the Wyse uses has Operator privilege only: it can switch power but can't change users or BMC settings. The BMC's power-restore policy is `previous`, so after a blackout the workstation comes back in whatever state it was in.
 
+### The gaming PC
+
+The gaming PC is a Windows desktop I stream from with Moonlight. It has no BMC, so `pc on` has the Wyse broadcast a Wake-on-LAN packet on the room network. The PC counts as on once Apollo, its streaming server, accepts connections, and both Apollo and Tailscale come up before anyone signs in. `pc status` can't tell a PC that is off from one where Apollo isn't running, so it only ever says "not answering".
+
+Windows needs Wake on Magic Packet enabled on the network adapter and Fast Startup turned off, and the BIOS has to allow waking from PCIe devices. Wake-on-LAN can't turn the PC off or reset it when it hangs.
+
 ### Dashboard
 
 `homelab` shows what would otherwise take a handful of commands: the workstation's power state and whether its OS answers over Tailscale, its GPU, disk and services, the BMC's temperature and fan sensors, the router watchdog's recent log, and the Wyse's own health.
@@ -103,6 +112,7 @@ The interval comes from ntfy.sh's free limits: 250 messages a day per IP, and th
 - Router login: the `wyse` session can read the uplink, and reading the Wi-Fi config, reading `/etc/shadow` and running any other command are all refused.
 - Power cut: I pulled the Wyse's plug. It booted on its own when the power came back, and both services were running 7 seconds into the boot.
 - Remote power: full cycle `ws off` → `ws status` (Off) → `ws on` → workstation boots and Sunshine is listening. Unsigned, wrongly signed, 10-minute-old and replayed commands were each refused.
+- Gaming PC: from a full shutdown, `pc on` had Moonlight ready 87 seconds after the command, up to 30 of them spent waiting for the Wyse's next poll. `pc on` with the PC already running sends nothing.
 - Dashboard: both devices' snapshots parse and render in the tests, and a `report` command brought a fresh snapshot from the Wyse.
 - Tests: `cd dashboard && uv run pytest -q`, and `uv run --no-project --with pytest pytest -q wyse/tests` from the repo root.
 
