@@ -1,6 +1,11 @@
-CMD_TOPIC=ws-<random, e.g. python -c "import secrets; print(secrets.token_urlsafe(24))">
-CMD_KEY=<shared HMAC key, python -c "import secrets; print(secrets.token_hex(32))">   # both copies
-REPLY_TOPIC=ws-<another random value>
-STATUS_TOPIC=ws-<a third random value, for dashboard snapshots>
-BMC_PUBKEY_PIN=<base64 sha256 of the BMC public key, see README>   # Yun copy only
-WS_TAILSCALE_HOST=<workstation tailscale ip>   # laptop copy only
+# Wyse: /etc/homelab-oob/ws-remote.conf, laptop: ~/.config/ws-remote.conf
+# Topics: ws- plus a random value each, e.g. python3 -c "import secrets; print(secrets.token_urlsafe(24))"
+CMD_TOPIC=ws-change-me
+REPLY_TOPIC=ws-change-me-too
+STATUS_TOPIC=ws-change-me-as-well
+# Shared HMAC key, same on both: python3 -c "import secrets; print(secrets.token_hex(32))"
+CMD_KEY=change-me
+# Wyse only: base64 sha256 of the BMC public key, see README
+BMC_PUBKEY_PIN=change-me
+# Laptop only: the workstation's Tailscale IP
+WS_TAILSCALE_HOST=100.64.0.1

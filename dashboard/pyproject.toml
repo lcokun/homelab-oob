@@ -1,7 +1,7 @@
 [project]
 name = "homelab-dashboard"
 version = "0.1.0"
-description = "Terminal dashboard for the homelab: workstation, BMC sensors, router watchdog and Yún, read from ntfy status snapshots"
+description = "Terminal dashboard for the homelab: workstation, BMC sensors, router watchdog and Wyse, read from ntfy status snapshots"
 requires-python = ">=3.12"
 dependencies = [
     "textual>=8.2.8",

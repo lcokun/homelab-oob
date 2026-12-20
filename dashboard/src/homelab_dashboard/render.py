@@ -5,7 +5,7 @@ from rich.console import Group, RenderableType
 from rich.table import Table
 from rich.text import Text
 
-from .snapshots import WatchdogEvent, WorkstationSnapshot, YunSnapshot, format_duration
+from .snapshots import WatchdogEvent, WorkstationSnapshot, WyseSnapshot, format_duration
 
 SNAPSHOT_STALE_S = 45 * 60  # both devices publish every 30 minutes
 # Display order and labels. FSC_INDEX is the BMC's fan-control input, not a temperature, so it's left out.
@@ -88,14 +88,14 @@ def units_text(units: dict[str, str]) -> Text:
 
 
 def workstation_panel(
-    workstation: WorkstationSnapshot | None, yun: YunSnapshot | None, os_reachable: bool | None, now: datetime
+    workstation: WorkstationSnapshot | None, wyse: WyseSnapshot | None, os_reachable: bool | None, now: datetime
 ) -> RenderableType:
-    power_row = Text.assemble(power_text(yun.power if yun else None), "  ", Text("per BMC", style="dim"))
+    power_row = Text.assemble(power_text(wyse.power if wyse else None), "  ", Text("per BMC", style="dim"))
     rows: list[tuple[str, RenderableType]] = [("Power", power_row), ("OS", reachability_text(os_reachable))]
     if workstation is None:
         rows.append(("Details", Text("no snapshot in the last 12h", style="dim")))
         return key_value_table(rows)
-    powered_off = yun is not None and yun.power == "Off"
+    powered_off = wyse is not None and wyse.power == "Off"
     details = [
         ("Snapshot", age_text(workstation.taken_at, now)),
         ("Uptime", Text(f"{format_duration(workstation.uptime_s)} · load {workstation.load_1m:.2f}")),
@@ -122,18 +122,18 @@ def temperature_text(name: str, celsius: float) -> Text:
     return Text(f"{celsius:.0f}°C", style="bold red" if celsius >= warn_at else "")
 
 
-def sensors_panel(yun: YunSnapshot | None, now: datetime) -> RenderableType:
-    if yun is None:
-        return Text("no Yún snapshot yet", style="dim")
-    if yun.bmc_error:
-        return Text(f"BMC unreachable from the Yún: {yun.bmc_error}", style="red")
-    known = [name for name in SENSOR_LABELS if name in yun.temps]
-    unknown = sorted(name for name in yun.temps if name not in SENSOR_LABELS and name not in HIDDEN_SENSORS)
+def sensors_panel(wyse: WyseSnapshot | None, now: datetime) -> RenderableType:
+    if wyse is None:
+        return Text("no Wyse snapshot yet", style="dim")
+    if wyse.bmc_error:
+        return Text(f"BMC unreachable from the Wyse: {wyse.bmc_error}", style="red")
+    known = [name for name in SENSOR_LABELS if name in wyse.temps]
+    unknown = sorted(name for name in wyse.temps if name not in SENSOR_LABELS and name not in HIDDEN_SENSORS)
     rows: list[tuple[str, RenderableType]] = [
-        (SENSOR_LABELS.get(name, name), temperature_text(name, yun.temps[name])) for name in known + unknown
+        (SENSOR_LABELS.get(name, name), temperature_text(name, wyse.temps[name])) for name in known + unknown
     ]
-    rows += [(name.replace("FAN", "Fan "), Text(f"{rpm} rpm")) for name, rpm in sorted(yun.fans.items())]
-    rows.append(("As of", age_text(yun.taken_at, now)))
+    rows += [(name.replace("FAN", "Fan "), Text(f"{rpm} rpm")) for name, rpm in sorted(wyse.fans.items())]
+    rows.append(("As of", age_text(wyse.taken_at, now)))
     return key_value_table(rows)
 
 
@@ -147,25 +147,25 @@ def last_event_matching(events: list[WatchdogEvent], markers: tuple[str, ...]) -
     return local_time(matches[-1].at) if matches else "none in recent log"
 
 
-def network_panel(yun: YunSnapshot | None) -> RenderableType:
-    if yun is None:
-        return Text("no Yún snapshot yet", style="dim")
+def network_panel(wyse: WyseSnapshot | None) -> RenderableType:
+    if wyse is None:
+        return Text("no Wyse snapshot yet", style="dim")
     summary = key_value_table([
-        ("Last drop", Text(last_event_matching(yun.events, (DROP_MARKER,)))),
-        ("Last recovery", Text(last_event_matching(yun.events, RECOVERY_MARKERS))),
+        ("Last drop", Text(last_event_matching(wyse.events, (DROP_MARKER,)))),
+        ("Last recovery", Text(last_event_matching(wyse.events, RECOVERY_MARKERS))),
     ])
-    recent = [event_text(event) for event in reversed(yun.events)]
+    recent = [event_text(event) for event in reversed(wyse.events)]
     return Group(summary, Text(""), Text("Watchdog log (newest first)", style="bold"), *recent)
 
 
-def yun_panel(yun: YunSnapshot | None, now: datetime) -> RenderableType:
-    if yun is None:
-        return Text("no Yún snapshot yet", style="dim")
-    watchdog = Text("running", style="green") if yun.watchdog_running else Text("NOT running", style="bold red")
+def wyse_panel(wyse: WyseSnapshot | None, now: datetime) -> RenderableType:
+    if wyse is None:
+        return Text("no Wyse snapshot yet", style="dim")
+    watchdog = Text("running", style="green") if wyse.watchdog_running else Text("NOT running", style="bold red")
     return key_value_table([
-        ("Uptime", Text(format_duration(yun.uptime_s))),
-        ("Memory", Text(f"{yun.mem_available_kb / 1024:.0f} MB available")),
-        ("Load", Text(f"{yun.load_1m:.2f}")),
+        ("Uptime", Text(format_duration(wyse.uptime_s))),
+        ("Memory", Text(f"{wyse.mem_available_kb / 1024:.0f} MB available")),
+        ("Load", Text(f"{wyse.load_1m:.2f}")),
         ("Watchdog", watchdog),
-        ("Snapshot", age_text(yun.taken_at, now)),
+        ("Snapshot", age_text(wyse.taken_at, now)),
     ])

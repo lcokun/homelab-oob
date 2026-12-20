@@ -1,0 +1,19 @@
+[Unit]
+Description=Workstation power control over ntfy and the BMC
+Wants=network-online.target
+After=network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+User=homelab-oob
+ExecStart=/usr/bin/python3 /opt/homelab-oob/ws-remote.py
+Restart=always
+RestartSec=10
+StateDirectory=homelab-oob
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target

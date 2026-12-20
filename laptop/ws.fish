@@ -1,4 +1,4 @@
-function ws --description 'Workstation power via the Yún + BMC over ntfy: ws status|on|off|forceoff'
+function ws --description 'Workstation power via the Wyse + BMC over ntfy: ws status|on|off|forceoff'
     set -l command $argv[1]
     if not contains -- "$command" status on off forceoff
         echo "usage: ws status|on|off|forceoff" >&2
@@ -11,6 +11,11 @@ function ws --description 'Workstation power via the Yún + BMC over ntfy: ws st
     set -l workstation_ts_ip (string replace -f 'WS_TAILSCALE_HOST=' '' <$conf)
     set -l reply_wait_s 90
     set -l boot_wait_s 360
+    # GNOME's power-button dialog auto-confirms after 60 s, then the OS shuts down.
+    set -l shutdown_wait_s 180
+    set -l down_after_misses 2
+    # Plain ping over the tailnet: after the workstation reboots, `tailscale ping` can keep
+    # failing until real traffic makes the laptop learn its new keys.
     set -l poll_s 5
     set -l since (date +%s)
 
@@ -32,7 +37,7 @@ print(payload, hmac.new(key.encode(), payload.encode(), hashlib.sha256).hexdiges
         echo "ws: could not reach ntfy.sh" >&2
         return 1
     end
-    echo "sent '$command', waiting for the Yún (it polls every 30s)..."
+    echo "sent '$command', waiting for the Wyse (it polls every 30s)..."
 
     set -l replies
     for attempt in (seq (math $reply_wait_s / $poll_s))
@@ -41,13 +46,13 @@ print(payload, hmac.new(key.encode(), payload.encode(), hashlib.sha256).hexdiges
         sleep $poll_s
     end
     if test (count $replies) -eq 0
-        echo "ws: no reply after "$reply_wait_s"s (Yún offline, or the room's uplink is down)" >&2
+        echo "ws: no reply after "$reply_wait_s"s (Wyse offline, or the room's uplink is down)" >&2
         return 1
     end
     printf '%s\n' $replies
 
     if test "$command" = status
-        if tailscale ping -c 1 --timeout 5s $workstation_ts_ip >/dev/null 2>&1
+        if ping -c 1 -W 5 $workstation_ts_ip >/dev/null 2>&1
             echo "OS is up (reachable over Tailscale)"
         else
             echo "OS not reachable over Tailscale (off, or still booting)"
@@ -56,13 +61,32 @@ print(payload, hmac.new(key.encode(), payload.encode(), hashlib.sha256).hexdiges
         echo "waiting for it to boot (usually ~3 min)..."
         set -l boot_start (date +%s)
         while test (math (date +%s) - $boot_start) -lt $boot_wait_s
-            if tailscale ping -c 1 --timeout 5s $workstation_ts_ip >/dev/null 2>&1
+            if ping -c 1 -W 5 $workstation_ts_ip >/dev/null 2>&1
                 echo "workstation up after "(math (date +%s) - $since)"s (reachable over Tailscale)"
                 return 0
             end
             sleep $poll_s
         end
         echo "ws: powered on, but not reachable over Tailscale after "$boot_wait_s"s" >&2
+        return 1
+    else if test "$command" = off; and string match -q 'off sent*' -- $replies
+        echo "waiting for it to shut down (GNOME dialog auto-confirms after 60s)..."
+        set -l shutdown_start (date +%s)
+        set -l misses 0
+        while test (math (date +%s) - $shutdown_start) -lt $shutdown_wait_s
+            if ping -c 1 -W 5 $workstation_ts_ip >/dev/null 2>&1
+                set misses 0
+            else
+                set misses (math $misses + 1)
+                if test $misses -ge $down_after_misses
+                    echo "workstation down after "(math (date +%s) - $since)"s (gone from Tailscale)"
+                    return 0
+                end
+            end
+            sleep $poll_s
+        end
+        echo "ws: still reachable after "$shutdown_wait_s"s; likely stuck at the GNOME dialog or a logout inhibitor" >&2
+        echo "    clean off: run 'sudo systemctl poweroff' on it over SSH" >&2
         return 1
     end
 end

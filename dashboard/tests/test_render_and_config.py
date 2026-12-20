@@ -10,7 +10,7 @@ from homelab_dashboard.commands import sign_command
 from homelab_dashboard.config import load_config
 from homelab_dashboard.snapshots import parse_snapshot
 
-from .test_snapshots import WORKSTATION_SNAPSHOT, YUN_SNAPSHOT
+from .test_snapshots import WORKSTATION_SNAPSHOT, WYSE_SNAPSHOT
 
 
 def plain(renderable: RenderableType) -> str:
@@ -26,7 +26,7 @@ def snapshot(data: dict):
 def test_workstation_panel_shows_live_details_when_on() -> None:
     now = datetime.fromtimestamp(WORKSTATION_SNAPSHOT["t"], timezone.utc) + timedelta(minutes=5)
 
-    text = plain(render.workstation_panel(snapshot(WORKSTATION_SNAPSHOT), snapshot(YUN_SNAPSHOT), True, now))
+    text = plain(render.workstation_panel(snapshot(WORKSTATION_SNAPSHOT), snapshot(WYSE_SNAPSHOT), True, now))
 
     assert "On" in text
     assert "reachable over Tailscale" in text
@@ -36,9 +36,9 @@ def test_workstation_panel_shows_live_details_when_on() -> None:
 
 def test_workstation_panel_marks_details_as_history_when_powered_off() -> None:
     now = datetime.fromtimestamp(WORKSTATION_SNAPSHOT["t"], timezone.utc) + timedelta(hours=3)
-    yun_off = snapshot(dict(YUN_SNAPSHOT, power="Off"))
+    wyse_off = snapshot(dict(WYSE_SNAPSHOT, power="Off"))
 
-    text = plain(render.workstation_panel(snapshot(WORKSTATION_SNAPSHOT), yun_off, False, now))
+    text = plain(render.workstation_panel(snapshot(WORKSTATION_SNAPSHOT), wyse_off, False, now))
 
     assert "Off" in text
     assert "Last seen" in text
@@ -46,7 +46,7 @@ def test_workstation_panel_marks_details_as_history_when_powered_off() -> None:
 
 
 def test_sensors_panel_flags_a_hot_ssd() -> None:
-    hot = snapshot(dict(YUN_SNAPSHOT, temps={"TEMP_M.2": 75}))
+    hot = snapshot(dict(WYSE_SNAPSHOT, temps={"TEMP_M.2": 75}))
     now = hot.taken_at
 
     renderable = render.sensors_panel(hot, now)
@@ -57,7 +57,7 @@ def test_sensors_panel_flags_a_hot_ssd() -> None:
 
 
 def test_network_panel_summarises_the_last_recovery() -> None:
-    text = plain(render.network_panel(snapshot(YUN_SNAPSHOT)))
+    text = plain(render.network_panel(snapshot(WYSE_SNAPSHOT)))
 
     assert "Last drop" in text and "none in recent log" in text
     assert "reboot sent" in text

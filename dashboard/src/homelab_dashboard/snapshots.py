@@ -1,4 +1,4 @@
-"""Parse the status snapshots the Yún and the workstation publish to ntfy."""
+"""Parse the status snapshots the Wyse and the workstation publish to ntfy."""
 import json
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -14,7 +14,7 @@ class WatchdogEvent:
 
 
 @dataclass(frozen=True)
-class YunSnapshot:
+class WyseSnapshot:
     taken_at: datetime
     power: str | None
     temps: dict[str, float]
@@ -40,7 +40,7 @@ class WorkstationSnapshot:
     containers_running: int | None
 
 
-Snapshot = YunSnapshot | WorkstationSnapshot
+Snapshot = WyseSnapshot | WorkstationSnapshot
 
 
 def parse_event(line: str) -> WatchdogEvent:
@@ -57,18 +57,18 @@ def _taken_at(data: dict) -> datetime:
     return datetime.fromtimestamp(data["t"], timezone.utc)
 
 
-def parse_yun(data: dict) -> YunSnapshot:
-    yun = data["yun"]
-    return YunSnapshot(
+def parse_wyse(data: dict) -> WyseSnapshot:
+    wyse = data["wyse"]
+    return WyseSnapshot(
         taken_at=_taken_at(data),
         power=data.get("power"),
         temps=data.get("temps", {}),
         fans=data.get("fans", {}),
         bmc_error=data.get("bmc_error"),
-        uptime_s=yun["uptime_s"],
-        mem_available_kb=yun["mem_available_kb"],
-        load_1m=yun["load_1m"],
-        watchdog_running=yun["watchdog_running"],
+        uptime_s=wyse["uptime_s"],
+        mem_available_kb=wyse["mem_available_kb"],
+        load_1m=wyse["load_1m"],
+        watchdog_running=wyse["watchdog_running"],
         events=[parse_event(line) for line in data.get("events", [])],
     )
 
@@ -87,7 +87,7 @@ def parse_workstation(data: dict) -> WorkstationSnapshot:
     )
 
 
-PARSERS = {"yun": parse_yun, "workstation": parse_workstation}
+PARSERS = {"wyse": parse_wyse, "workstation": parse_workstation}
 
 
 def parse_snapshot(text: str) -> tuple[str, Snapshot]:

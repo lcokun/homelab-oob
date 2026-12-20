@@ -1,0 +1,20 @@
+[Unit]
+Description=Recover the room router's uplink when it drops
+Wants=network-online.target
+After=network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+User=homelab-oob
+EnvironmentFile=/etc/homelab-oob/room-watchdog.env
+ExecStart=/usr/bin/python3 /opt/homelab-oob/room-watchdog.py
+Restart=always
+RestartSec=10
+StateDirectory=homelab-oob
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target

@@ -1,4 +1,4 @@
-"""Textual dashboard: four panels refreshed from ntfy; `r` asks the Yún for a fresh snapshot."""
+"""Textual dashboard: four panels refreshed from ntfy; `r` asks the Wyse for a fresh snapshot."""
 import subprocess
 import time
 from datetime import datetime, timezone
@@ -16,14 +16,14 @@ from .snapshots import Snapshot, merge_latest
 
 INITIAL_LOOKBACK = "12h"  # how far back ntfy.sh's message cache reaches
 POLL_INTERVAL_S = 60
-REPORT_WAIT_S = 75  # the Yún checks for commands every 30 s, then needs a few seconds for the BMC
+REPORT_WAIT_S = 75  # the Wyse checks for commands every 30 s, then needs a few seconds for the BMC
 REPORT_POLL_S = 5
 TAILSCALE_PING_TIMEOUT = "5s"
 PANELS = (
     ("workstation", "Workstation"),
     ("sensors", "BMC sensors"),
     ("network", "Router / backhaul"),
-    ("yun", "Yún"),
+    ("wyse", "Wyse"),
 )
 
 
@@ -72,14 +72,14 @@ class HomelabApp(App):
 
     def render_panels(self) -> None:
         now = datetime.now(timezone.utc)
-        yun = self.latest.get("yun")
+        wyse = self.latest.get("wyse")
         workstation = self.latest.get("workstation")
         self.query_one("#workstation", Static).update(
-            render.workstation_panel(workstation, yun, self.os_reachable, now)
+            render.workstation_panel(workstation, wyse, self.os_reachable, now)
         )
-        self.query_one("#sensors", Static).update(render.sensors_panel(yun, now))
-        self.query_one("#network", Static).update(render.network_panel(yun))
-        self.query_one("#yun", Static).update(render.yun_panel(yun, now))
+        self.query_one("#sensors", Static).update(render.sensors_panel(wyse, now))
+        self.query_one("#network", Static).update(render.network_panel(wyse))
+        self.query_one("#wyse", Static).update(render.wyse_panel(wyse, now))
 
     def set_status(self, text: str) -> None:
         self.query_one("#status", Static).update(text)
@@ -109,7 +109,7 @@ class HomelabApp(App):
             self.call_from_thread(self.set_status, f"ntfy unreachable: {error}")
             return
         reachable = tailscale_reachable(self.config.tailscale_host)
-        status = self.describe(errors, f"updated {datetime.now():%H:%M:%S} · r = ask the Yún for a fresh report")
+        status = self.describe(errors, f"updated {datetime.now():%H:%M:%S} · r = ask the Wyse for a fresh report")
         self.call_from_thread(self.apply_update, latest, since, reachable, status)
 
     def action_report(self) -> None:
@@ -123,7 +123,7 @@ class HomelabApp(App):
         except OSError as error:
             self.call_from_thread(self.set_status, f"couldn't send the report request: {error}")
             return
-        self.call_from_thread(self.set_status, "asked the Yún for a fresh report (usually under 40 s)…")
+        self.call_from_thread(self.set_status, "asked the Wyse for a fresh report (usually under 40 s)…")
         deadline = time.monotonic() + REPORT_WAIT_S
         while time.monotonic() < deadline:
             time.sleep(REPORT_POLL_S)
@@ -133,13 +133,13 @@ class HomelabApp(App):
             except OSError as error:
                 self.call_from_thread(self.set_status, f"ntfy unreachable while waiting: {error}")
                 continue
-            if "yun" in sources:
+            if "wyse" in sources:
                 reachable = tailscale_reachable(self.config.tailscale_host)
                 waited = int(time.time()) - requested_at
                 status = self.describe(errors, f"fresh report after {waited}s")
                 self.call_from_thread(self.apply_update, latest, self.since, reachable, status)
                 return
-        self.call_from_thread(self.set_status, f"no fresh report after {REPORT_WAIT_S}s: is the Yún online?")
+        self.call_from_thread(self.set_status, f"no fresh report after {REPORT_WAIT_S}s: is the Wyse online?")
 
 
 def main() -> None:
