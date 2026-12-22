@@ -1,0 +1,8 @@
+[Unit]
+Description=Monitoring, capped so it can't starve the room watchdog
+
+[Slice]
+MemoryHigh=800M
+MemoryMax=1G
+CPUWeight=20
+IOWeight=20

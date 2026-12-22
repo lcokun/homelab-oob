@@ -1,0 +1,169 @@
+# Installed as /etc/prometheus/homelab/alerts.yml. Tests: promtool test rules alerts.test.yml
+# Metrics saved by a script never expire, so rules on them also check how old the reading is.
+groups:
+  - name: monitoring
+    rules:
+      - alert: Watchdog
+        expr: vector(1)
+        labels: {host: wyse, severity: none}
+        annotations:
+          summary: Always firing. healthchecks.io raises the alarm when it stops.
+
+      - alert: HostUnreachable
+        expr: up{job="node"} == 0
+        for: 5m
+        labels: {severity: critical}
+        annotations:
+          summary: "{{ $labels.host }} hasn't answered the monitoring for 5 minutes"
+
+      - alert: MetricsFileUnreadable
+        expr: node_textfile_scrape_error == 1
+        for: 15m
+        labels: {severity: warning}
+        annotations:
+          summary: "A metrics file on {{ $labels.host }} can't be read, so some alerts are blind"
+
+  - name: hosts
+    rules:
+      - alert: DiskAlmostFull
+        expr: node_filesystem_avail_bytes{mountpoint="/"} / node_filesystem_size_bytes{mountpoint="/"} < 0.10
+        for: 30m
+        labels: {severity: warning}
+        annotations:
+          summary: "{{ $labels.host }}'s disk has {{ $value | humanizePercentage }} free"
+
+  - name: wyse
+    rules:
+      # absent() also covers a service that systemd no longer knows about.
+      - alert: RoomWatchdogStopped
+        expr: >
+          absent(node_systemd_unit_state{host="wyse", name="room-watchdog.service", state="active"} == 1)
+          and on() up{job="node", host="wyse"} == 1
+        for: 5m
+        labels: {host: wyse, severity: critical}
+        annotations:
+          summary: room-watchdog isn't running, so nothing repairs the uplink
+
+      - alert: RemotePowerStopped
+        expr: >
+          absent(node_systemd_unit_state{host="wyse", name="ws-remote.service", state="active"} == 1)
+          and on() up{job="node", host="wyse"} == 1
+        for: 5m
+        labels: {host: wyse, severity: critical}
+        annotations:
+          summary: ws-remote isn't running, so ws and pc commands don't work
+
+      - alert: WyseSsdFailing
+        expr: smartmon_device_smart_healthy{host="wyse"} == 0
+        for: 20m
+        labels: {severity: critical}
+        annotations:
+          summary: The Wyse's SSD reports that it is failing
+
+      - alert: WyseSsdUnchecked
+        expr: >
+          (time() - max(smartmon_smartctl_run{host="wyse"}) > 7200
+          or absent(smartmon_smartctl_run{host="wyse"}))
+          and on() up{job="node", host="wyse"} == 1
+        for: 30m
+        labels: {host: wyse, severity: warning}
+        annotations:
+          summary: The Wyse's SSD health hasn't been read for over 2 hours
+
+  - name: optiplex
+    rules:
+      - alert: DevVmDown
+        expr: pve_vm_running{vmid="100"} == 0
+        for: 10m
+        labels: {host: dev, severity: critical}
+        annotations:
+          summary: The dev VM isn't running
+
+      - alert: DevVmHung
+        expr: pve_vm_agent_up{vmid="100"} == 0
+        for: 15m
+        labels: {host: dev, severity: critical}
+        annotations:
+          summary: The dev VM is running but doesn't respond
+
+      - alert: BackupFailed
+        expr: pve_backup_last_ok == 0
+        for: 5m
+        labels: {severity: warning}
+        annotations:
+          summary: The last dev backup failed
+
+      - alert: BackupTooOld
+        expr: time() - pve_backup_newest_timestamp_seconds > 8 * 86400
+        for: 1h
+        labels: {severity: warning}
+        annotations:
+          summary: The newest dev backup is over 8 days old, or there is none
+
+      - alert: ThinPoolAlmostFull
+        expr: pve_thin_pool_used_ratio > 0.85
+        for: 30m
+        labels: {severity: critical}
+        annotations:
+          summary: "VM storage ({{ $labels.kind }}) is {{ $value | humanizePercentage }} full; VMs break at 100%"
+
+      - alert: OptiplexSsdFailing
+        expr: >
+          pve_ssd_critical_warning > 0
+          or increase(pve_ssd_media_errors[1d]) > 0
+          or pve_ssd_spare_ratio <= pve_ssd_spare_threshold_ratio
+          or pve_ssd_wear_ratio >= 0.9
+        for: 15m
+        labels: {severity: critical}
+        annotations:
+          summary: The OptiPlex's SSD is failing or worn out. It holds dev and its backups.
+
+      - alert: ProxmoxCheckFailing
+        expr: pve_check_success == 0
+        for: 30m
+        labels: {severity: warning}
+        annotations:
+          summary: "The {{ $labels.check }} check on the OptiPlex keeps failing"
+
+      - alert: ProxmoxChecksStopped
+        expr: >
+          (time() - pve_last_run_timestamp_seconds > 1800
+          or absent(pve_last_run_timestamp_seconds))
+          and on() up{job="node", host="optiplex"} == 1
+        for: 10m
+        labels: {host: optiplex, severity: warning}
+        annotations:
+          summary: The OptiPlex's VM, backup and SSD checks have stopped
+
+  - name: workstation  # off is its normal state and never alerts
+    rules:
+      - alert: WorkstationUnreachable
+        expr: >
+          bmc_power_on == 1
+          and on() probe_success{host="workstation"} == 0
+          and on() (time() - bmc_last_success_timestamp_seconds < 300)
+        for: 15m  # booting takes 3 to 6 minutes
+        labels: {host: workstation, severity: warning}
+        annotations:
+          summary: The workstation is powered on but hasn't answered for 15 minutes
+
+      - alert: WorkstationHot  # same limits as the dashboard
+        expr: >
+          (bmc_temperature_celsius{sensor="TEMP_CPU"} > 85
+          or bmc_temperature_celsius{sensor="TEMP_M.2"} > 70
+          or bmc_temperature_celsius{sensor!~"TEMP_CPU|TEMP_M.2"} > 75)
+          and on() (time() - bmc_last_success_timestamp_seconds < 300)
+        for: 10m
+        labels: {host: workstation, severity: warning}
+        annotations:
+          summary: "The workstation's {{ $labels.sensor }} has been hot for 10 minutes, now {{ $value }} C"
+
+      - alert: BmcUnreadable
+        expr: >
+          (time() - bmc_last_success_timestamp_seconds > 1800
+          or absent(bmc_last_success_timestamp_seconds))
+          and on() up{job="node", host="wyse"} == 1
+        for: 5m
+        labels: {host: workstation, severity: warning}
+        annotations:
+          summary: The workstation's BMC can't be read, so ws on may not work either

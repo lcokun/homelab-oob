@@ -1,0 +1,38 @@
+# Installed as /etc/prometheus/homelab/alertmanager.yml.
+# ntfy.sh builds the message from the X- headers, so there is no bridge to run and no internal URL leaves home.
+# Every alert needs host, severity and summary, or the message shows "<no value>".
+route:
+  receiver: phone
+  group_by: [host, severity]
+  group_wait: 1m
+  group_interval: 15m  # also caps retries: a rejected message still counts towards ntfy.sh's 250 a day
+  repeat_interval: 24h
+  routes:
+    - matchers: ['alertname="Watchdog"']
+      receiver: healthchecks
+      group_by: [alertname]
+      group_wait: 0s
+      group_interval: 5m
+      repeat_interval: 4m  # must stay below group_interval, or every other ping is skipped
+
+receivers:
+  - name: phone
+    webhook_configs:
+      - url_file: /etc/prometheus/homelab/secrets/ntfy_url
+        max_alerts: 10
+        timeout: 10s
+        http_config:
+          http_headers:
+            X-Template:
+              values: ["yes"]
+            X-Title:
+              values: ['{{.commonLabels.host}}: {{if eq .status "resolved"}}resolved{{else}}{{.commonLabels.severity}}{{end}}']
+            X-Message:
+              values: ['{{range .alerts}}{{if eq .status "resolved"}}Resolved: {{end}}{{.annotations.summary}}\n{{end}}']
+            X-Priority:
+              values: ['{{if eq .status "resolved"}}2{{else if eq .commonLabels.severity "critical"}}4{{else}}3{{end}}']
+  - name: healthchecks
+    webhook_configs:
+      - url_file: /etc/prometheus/homelab/secrets/healthchecks_url
+        send_resolved: false  # a "resolved" would count as a sign of life
+        timeout: 10s

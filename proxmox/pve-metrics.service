@@ -1,0 +1,8 @@
+[Unit]
+Description=Save the dev VM, backup, thin pool and SSD state for Prometheus
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 /opt/homelab-oob/pve-metrics.py
+TimeoutStartSec=2min
+Nice=10

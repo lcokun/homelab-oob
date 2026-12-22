@@ -1,24 +1,27 @@
 # homelab-oob
 
-Out-of-band control for a GPU workstation at home that I usually manage from somewhere else. It does two jobs:
+Out-of-band control for a GPU workstation at home that I usually manage from somewhere else. It does three jobs:
 
 1. Keep the network up. The room's router reaches the ISP router over a single Wi-Fi link. When that link drops, a watchdog restarts the router's uplink, and reboots the router if that doesn't help.
 2. Keep the workstation off when idle. The box idles at about 95 W. It now stays powered off, and I power it on remotely through its BMC when I need it, from anywhere, with no VPN or open ports at home.
+3. Tell my phone when something at home needs me: a stopped VM, a failed backup, a dying SSD, a hot workstation.
 
-Both run on a Dell Wyse 5070 thin client (Debian 13), as two stdlib-only Python scripts under systemd. Until December 2026 they ran on an Arduino Yún from 2013; that version is in the git history (`5bb3b71`).
+All of it runs on a Dell Wyse 5070 thin client (Debian 13). The first two jobs are stdlib-only Python scripts under systemd, and the third is Prometheus and Alertmanager. Until December 2026 the scripts ran on an Arduino Yún from 2013; that version is in the git history (`5bb3b71`).
 
 ## Layout
 
 ```mermaid
 flowchart LR
     me["laptop / phone<br/>(anywhere)"] -- "ws on" --> ntfy[(ntfy.sh topic)]
-    wyse -- "polls every 30s<br/>(outbound HTTPS only)" --> ntfy
+    wyse -- "polls every 30s, sends alerts<br/>(outbound HTTPS only)" --> ntfy
     subgraph home
         zte["ISP router (gateway)"] -. "5 GHz Wi-Fi uplink" .- rt["Xiaomi AX3000T<br/>(OpenWrt)"]
         rt --- wyse["Wyse 5070"]
         rt --- sw["switch"] --- ws["workstation"]
         sw --- bmc["workstation BMC"]
         sw --- pc["gaming PC"]
+        sw --- pve["OptiPlex<br/>(Proxmox)"]
+        wyse -- "Prometheus: metrics" --> pve
         wyse -- "Wake-on-LAN" --> pc
         wyse -- "Redfish: ComputerSystem.Reset" --> bmc
         wyse -- "ubus JSON-RPC: wifi restart, reboot" --> rt
@@ -29,6 +32,9 @@ flowchart LR
 |---|---|
 | `wyse/room-watchdog.py` | Uplink watchdog, run by `wyse/room-watchdog.service`. |
 | `wyse/ws-remote.py` | Polls ntfy for signed commands, calls the BMC's Redfish API for the workstation or sends a Wake-on-LAN packet to the gaming PC, replies on a second topic, and publishes a status snapshot to a third. Run by `wyse/ws-remote.service`. |
+| `wyse/bmc-metrics.*` | Saves the BMC's power state, temperatures and fan speeds for Prometheus every minute. |
+| `monitoring/` | Prometheus, Alertmanager and blackbox_exporter configs, the alert rules with their tests, and `wyse.sh`, which installs or removes all of it. |
+| `proxmox/` | Runs on the Proxmox host: `pve-metrics.py` records the VM, its backups, the storage pool and SSD health every 5 minutes. `install.sh` sets it up or removes it. |
 | `laptop/ws.fish` | The client: `ws on` sends the command, waits for the reply, then waits until the workstation answers over Tailscale. |
 | `laptop/pc.fish` | The same for the gaming PC: `pc on` waits until Moonlight can connect, `pc status` says whether it answers. |
 | `workstation/ws-status-push.*` | Publishes the workstation's own snapshot (GPU, disk, services, desktop session) at boot and every 30 minutes. |
@@ -85,6 +91,35 @@ The gaming PC is a Windows desktop I stream from with Moonlight. It has no BMC, 
 
 Windows needs Wake on Magic Packet enabled on the network adapter and Fast Startup turned off, and the BIOS has to allow waking from PCIe devices. Wake-on-LAN can't turn the PC off or reset it when it hangs.
 
+### Monitoring
+
+Prometheus on the Wyse collects readings from the Wyse, the Proxmox host, the workstation's BMC and a few pings, and Alertmanager sends anything that needs me to my phone through ntfy. The alerts are:
+
+| | Alerts when |
+|---|---|
+| Wyse | the watchdog or the power control has stopped, the disk is under 10% free, or the SSD reports a failure |
+| Proxmox host | it stops answering, its disk is under 10% free, VM storage passes 85%, or the SSD is failing or worn out |
+| `dev` VM | it's stopped for 10 minutes, or running but unresponsive for 15 |
+| Backups | the last one failed, or the newest is more than 8 days old |
+| Workstation | it's hot for 10 minutes, or powered on but unreachable for 15. Being off is normal and never alerts. |
+| The monitoring | the BMC can't be read, or one of the scripts has stopped updating its readings |
+
+Alertmanager posts straight to ntfy.sh. ntfy can build a message from a template in the request headers, so there's no bridge service in between. Alerts are grouped per machine and severity and repeat once a day, which keeps them well inside the 250 messages a day shared with the snapshots.
+
+Monitoring that has died looks the same as nothing being wrong. So one alert, `Watchdog`, always fires, and instead of my phone it goes to a healthchecks.io check every 5 minutes. If Prometheus, Alertmanager or the Wyse stops, the pings stop too, and healthchecks.io is set to message me after about an hour. Uplink outages stay with the room watchdog and its own check, because the Wyse can't send anything during one.
+
+A reading that a script saves to a file stays there after the script dies, so a "backup OK" could stay OK forever. Each script also writes the time of its last run, and a separate alert fires when that gets old.
+
+The stack shares the Wyse with the watchdog, so it's capped at 1 GB of the 4 GB and is first in line to be killed if memory runs out. In normal use it takes about 100 MB.
+
+To set it up, copy the repo to the Wyse and run `sudo bash monitoring/wyse.sh install`, then `test-alert`, then `start`. `install` checks the configs, runs the alert rule tests and leaves Prometheus off, so no real alert can fire before the test alert has reached the phone. On the Proxmox host it's `bash install.sh` from a copy of `proxmox/`. Both have a `remove`.
+
+Before shutting `dev` down on purpose, silence it on the Wyse:
+
+```
+amtool --alertmanager.url=http://127.0.0.1:9093 silence add host=dev --duration=2h --comment="planned"
+```
+
 ### Dashboard
 
 `homelab` shows what would otherwise take a handful of commands: the workstation's power state and whether its OS answers over Tailscale, its GPU, disk and services, the BMC's temperature and fan sensors, the router watchdog's recent log, and the Wyse's own health.
@@ -114,7 +149,9 @@ The interval comes from ntfy.sh's free limits: 250 messages a day per IP, and th
 - Remote power: full cycle `ws off` → `ws status` (Off) → `ws on` → workstation boots and Sunshine is listening. Unsigned, wrongly signed, 10-minute-old and replayed commands were each refused.
 - Gaming PC: from a full shutdown, `pc on` had Moonlight ready 87 seconds after the command, up to 30 of them spent waiting for the Wyse's next poll. `pc on` with the PC already running sends nothing.
 - Dashboard: both devices' snapshots parse and render in the tests, and a `report` command brought a fresh snapshot from the Wyse.
-- Tests: `cd dashboard && uv run pytest -q`, and `uv run --no-project --with pytest pytest -q wyse/tests` from the repo root.
+- Monitoring, with a real fault: I shut `dev` down. The alert reached my phone 13 minutes later (the 10-minute wait, plus the 5-minute check and the grouping delay), and "resolved" followed about 15 minutes after I started it again. Nothing else alerted in the first hour and 50 minutes. The workstation was off for all of it and, as intended, that didn't alert.
+- The Prometheus page answers over Tailscale and refuses connections on the LAN address. The exporter on the Proxmox host answers the Wyse and times out from my laptop.
+- Tests: `cd dashboard && uv run pytest -q`, and `uv run --no-project --with pytest pytest -q wyse/tests proxmox/tests` from the repo root. The alert rules have their own tests in `monitoring/alerts.test.yml`, which `wyse.sh install` runs with `promtool`.
 
 ## Security notes
 
@@ -130,4 +167,8 @@ The interval comes from ntfy.sh's free limits: 250 messages a day per IP, and th
 - The BMC can't reach the internet. A router rule rejects anything forwarded from the BMC's MAC to the WAN, and the BMC takes its time from the router's NTP server instead of public pools.
 - The BMC runs firmware 7.01.00, newer than the 06.01.00 release that fixed CVE-2024-54085 (a Redfish authentication bypass in AMI MegaRAC).
 - On the tailnet, only my own login can use the room subnet route or SSH into the workstation. Other members reach only their own devices, and GPU tenants only the workstation's HTTPS. The policy file has tests that Tailscale runs on every save, asserting both that I can reach the BMC and that another member can't.
+- Everything in the monitoring stack on the Wyse listens on localhost only. The Prometheus page has no login, so it's shared through `tailscale serve`, which only my tailnet can reach. Debian 13 ships Prometheus 2.53, which upstream stopped supporting in July 2025, and that's one more reason to keep it off the LAN.
+- The exporter on the Proxmox host listens on its LAN address, and systemd drops packets from anything but the Wyse (`IPAddressAllow`).
+- Nothing is installed on the workstation for monitoring. It's watched through its BMC and a ping.
+- The ntfy topic and the healthchecks.io URL sit in `/etc/prometheus/homelab/secrets`, readable by root and the `prometheus` group. The configs only point at those files.
 - Anyone who learns the ntfy topic names can read the replies and status snapshots, which is the accepted trade-off for having no inbound ports. They can't send commands, which need the HMAC key (see "Remote power-on"). Neither the topic names nor the key are in this repo.

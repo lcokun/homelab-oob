@@ -1,0 +1,15 @@
+[Unit]
+Description=Save the workstation BMC's readings for Prometheus
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=homelab-oob
+ExecStart=/usr/bin/python3 /opt/homelab-oob/bmc-metrics.py
+TimeoutStartSec=50
+StateDirectory=homelab-oob/metrics
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes

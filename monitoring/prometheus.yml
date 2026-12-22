@@ -1,0 +1,58 @@
+# Installed as /etc/prometheus/homelab/prometheus.yml. Every target gets a `host` label: alerts are grouped by it.
+global:
+  scrape_interval: 30s
+  evaluation_interval: 30s
+
+rule_files:
+  - /etc/prometheus/homelab/alerts.yml
+
+alerting:
+  alertmanagers:
+    - static_configs:
+        - targets: ["127.0.0.1:9093"]
+
+scrape_configs:
+  - job_name: node
+    static_configs:
+      - targets: ["127.0.0.1:9100"]
+        labels: {host: wyse}
+      - targets: ["192.168.69.71:9100"]
+        labels: {host: optiplex}
+
+  - job_name: ping
+    scrape_interval: 60s
+    metrics_path: /probe
+    params: {module: [ping]}
+    static_configs:
+      - targets: ["192.168.69.1"]
+        labels: {host: router}
+      - targets: ["192.168.0.1"]
+        labels: {host: isp-router}
+      - targets: ["192.168.69.56"]
+        labels: {host: workstation}
+    relabel_configs: &through_blackbox
+      - source_labels: [__address__]
+        target_label: __param_target
+      - source_labels: [__param_target]
+        target_label: instance
+      - target_label: __address__
+        replacement: 127.0.0.1:9115
+
+  # Recorded for later, no alerts: the first says whether the internet works, the second whether overseas routes do.
+  - job_name: internet
+    scrape_interval: 60s
+    metrics_path: /probe
+    params: {module: [dns]}
+    static_configs:
+      - targets: ["1.1.1.1"]
+        labels: {host: cloudflare}
+    relabel_configs: *through_blackbox
+
+  - job_name: ntfy
+    scrape_interval: 60s
+    metrics_path: /probe
+    params: {module: [ntfy_health]}
+    static_configs:
+      - targets: ["https://ntfy.sh/v1/health"]
+        labels: {host: ntfy}
+    relabel_configs: *through_blackbox
