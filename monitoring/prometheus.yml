@@ -48,6 +48,24 @@ scrape_configs:
         labels: {host: cloudflare}
     relabel_configs: *through_blackbox
 
+  - job_name: adguard
+    scrape_interval: 60s
+    metrics_path: /probe
+    params: {module: [dns]}
+    static_configs:
+      - targets: ["127.0.0.1"]
+        labels: {host: wyse}
+    relabel_configs: *through_blackbox
+
+  - job_name: adguard_blocking
+    scrape_interval: 60s
+    metrics_path: /probe
+    params: {module: [dns_blocked]}
+    static_configs:
+      - targets: ["127.0.0.1"]
+        labels: {host: wyse}
+    relabel_configs: *through_blackbox
+
   - job_name: ntfy
     scrape_interval: 60s
     metrics_path: /probe

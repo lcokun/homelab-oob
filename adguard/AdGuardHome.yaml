@@ -1,0 +1,52 @@
+# Starting config. wyse.sh fills in the @...@ values and installs it once; after that AdGuard Home
+# owns the file and saves every change made in its web page there.
+schema_version: 35
+http:
+  address: 127.0.0.1:3000
+  session_ttl: 720h
+users:
+  - name: mel
+    password: "@PASSWORD_HASH@"
+dns:
+  bind_hosts:
+    - 127.0.0.1
+    - "@TAILSCALE_IP@"
+  port: 53
+  ratelimit: 0  # only tailnet devices can reach it, and the default drops bursts from a busy laptop
+  upstream_dns:
+    - https://dns.quad9.net/dns-query
+    - https://cloudflare-dns.com/dns-query
+  bootstrap_dns:  # only used to look up the two names above
+    - 9.9.9.9
+    - 1.1.1.1
+  use_private_ptr_resolvers: false
+log:
+  enabled: true
+querylog:
+  interval: 168h
+statistics:
+  interval: 168h
+filtering:
+  filtering_enabled: true
+  protection_enabled: true
+  filters_update_interval: 24
+filters:
+  - enabled: true
+    id: 1
+    name: AdGuard DNS filter
+    url: https://adguardteam.github.io/HostlistsRegistry/assets/filter_1.txt
+  - enabled: true
+    id: 2
+    name: StevenBlack hosts
+    url: https://raw.githubusercontent.com/StevenBlack/hosts/master/hosts
+  - enabled: true
+    id: 3
+    name: HaGeZi Threat Intelligence Feeds
+    url: https://raw.githubusercontent.com/hagezi/dns-blocklists/main/adblock/tif.txt
+clients:
+  runtime_sources:
+    whois: false
+    arp: false
+    rdns: false
+    dhcp: false
+    hosts: false

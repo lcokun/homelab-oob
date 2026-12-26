@@ -53,6 +53,25 @@ groups:
         annotations:
           summary: ws-remote isn't running, so ws and pc commands don't work
 
+      # Every lookup fails during an internet outage, which isn't AdGuard's fault.
+      - alert: AdGuardDown
+        expr: >
+          probe_success{job="adguard"} == 0
+          and on() probe_success{job="internet"} == 1
+        for: 5m
+        labels: {severity: critical}
+        annotations:
+          summary: AdGuard isn't answering, so devices on Tailscale have no DNS
+
+      - alert: AdGuardNotBlocking
+        expr: >
+          probe_success{job="adguard_blocking"} == 0
+          and on() probe_success{job="adguard"} == 1
+        for: 1h
+        labels: {severity: warning}
+        annotations:
+          summary: AdGuard answers but has stopped blocking ads
+
       - alert: WyseSsdFailing
         expr: smartmon_device_smart_healthy{host="wyse"} == 0
         for: 20m

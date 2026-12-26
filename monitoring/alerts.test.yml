@@ -124,3 +124,33 @@ tests:
           - exp_labels: {host: optiplex, severity: warning}
             exp_annotations:
               summary: The newest dev backup is over 8 days old, or there is none
+
+  - name: a dead AdGuard alerts once, an internet outage doesn't
+    interval: 1m
+    input_series:
+      - {series: 'probe_success{job="internet", host="cloudflare", instance="1.1.1.1"}', values: '0x20 1x20'}
+      - {series: 'probe_success{job="adguard", host="wyse", instance="127.0.0.1"}', values: '0x40'}
+      - {series: 'probe_success{job="adguard_blocking", host="wyse", instance="127.0.0.1"}', values: '0x40'}
+    alert_rule_test:
+      - {eval_time: 20m, alertname: AdGuardDown, exp_alerts: []}
+      - {eval_time: 40m, alertname: AdGuardNotBlocking, exp_alerts: []}
+      - eval_time: 40m
+        alertname: AdGuardDown
+        exp_alerts:
+          - exp_labels: {job: adguard, host: wyse, instance: 127.0.0.1, severity: critical}
+            exp_annotations:
+              summary: AdGuard isn't answering, so devices on Tailscale have no DNS
+
+  - name: AdGuard that stops blocking alerts after an hour
+    interval: 1m
+    input_series:
+      - {series: 'probe_success{job="adguard", host="wyse", instance="127.0.0.1"}', values: '1x90'}
+      - {series: 'probe_success{job="adguard_blocking", host="wyse", instance="127.0.0.1"}', values: '0x90'}
+    alert_rule_test:
+      - {eval_time: 50m, alertname: AdGuardNotBlocking, exp_alerts: []}
+      - eval_time: 80m
+        alertname: AdGuardNotBlocking
+        exp_alerts:
+          - exp_labels: {job: adguard_blocking, host: wyse, instance: 127.0.0.1, severity: warning}
+            exp_annotations:
+              summary: AdGuard answers but has stopped blocking ads

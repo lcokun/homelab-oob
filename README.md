@@ -34,6 +34,7 @@ flowchart LR
 | `wyse/ws-remote.py` | Listens on ntfy for signed commands, calls the BMC's Redfish API for the workstation or sends a Wake-on-LAN packet to the gaming PC, replies on a second topic, and publishes a status snapshot to a third. Run by `wyse/ws-remote.service`. |
 | `wyse/bmc-metrics.*` | Saves the BMC's power state, temperatures and fan speeds for Prometheus every minute. |
 | `monitoring/` | Prometheus, Alertmanager and blackbox_exporter configs, the alert rules with their tests, and `wyse.sh`, which installs or removes all of it. |
+| `adguard/` | AdGuard Home on the Wyse: its starting config, systemd unit and `wyse.sh`, which installs or removes it. |
 | `proxmox/` | Runs on the Proxmox host: `pve-metrics.py` records the VM, its backups, the storage pool and SSD health every 5 minutes. `install.sh` sets it up or removes it. |
 | `laptop/ws.fish` | The client: `ws on` sends the command, waits for the reply, then waits until the workstation answers over Tailscale. |
 | `laptop/pc.fish` | The same for the gaming PC: `pc on` waits until Moonlight can connect, `pc status` says whether it answers. |
@@ -101,6 +102,7 @@ Prometheus on the Wyse collects readings from the Wyse, the Proxmox host, the wo
 |---|---|
 | Wyse | the watchdog or the power control has stopped, the disk is under 10% free, or the SSD reports a failure |
 | Proxmox host | it stops answering, its disk is under 10% free, VM storage passes 85%, or the SSD is failing or worn out |
+| AdGuard | it doesn't answer for 5 minutes while the internet works, or it stops blocking for an hour |
 | `dev` VM | it's stopped for 10 minutes, or running but unresponsive for 15 |
 | Backups | the last one failed, or the newest is more than 8 days old |
 | Workstation | it's hot for 10 minutes, or powered on but unreachable for 15. Being off is normal and never alerts. |
@@ -121,6 +123,17 @@ Before shutting `dev` down on purpose, silence it on the Wyse:
 ```
 amtool --alertmanager.url=http://127.0.0.1:9093 silence add host=dev --duration=2h --comment="planned"
 ```
+
+### Ad blocking
+
+AdGuard Home on the Wyse is the DNS server for my own devices, wherever they are, through Tailscale. It blocks ads, trackers and known malicious domains, and sends everything else to Quad9 and Cloudflare over HTTPS. The house network doesn't use it.
+
+- **It only listens on localhost and the Wyse's Tailscale address.** The web page has a password and is shared through `tailscale serve`. The query log is kept for 7 days.
+- **The Wyse doesn't use it itself.** If it did, a broken AdGuard would also stop the alerts and `ws`, which need to look up ntfy.sh.
+- **Tailscale's nameserver setting covers the whole tailnet.** A device that can't reach the nameserver gets no DNS at all, so every device the access policy keeps away from the Wyse needs `tailscale set --accept-dns=false` first.
+- **It's a single point of failure.** When the Wyse or the uplink is down, my devices have no DNS until I turn Tailscale off on them.
+
+To set it up, update the monitoring first (`sudo bash monitoring/wyse.sh install`), then run `sudo bash adguard/wyse.sh install`. It asks for a password, downloads a pinned version, checks its checksum, and tests that it answers and blocks. Nothing uses it until the Wyse's Tailscale address is set as the global nameserver, with "Override DNS servers" on, in the Tailscale admin console. To update it, change the version and checksum in the script and run `install` again.
 
 ### Dashboard
 
@@ -151,6 +164,7 @@ The interval comes from ntfy.sh's free limits: 250 messages a day per IP, and th
 - Remote power: full cycle `ws off` → `ws status` (Off) → `ws on` → workstation boots and Sunshine is listening. Unsigned, wrongly signed, 10-minute-old and replayed commands were each refused.
 - Live commands: `ws status` answers in about 4 seconds and `pc status` in about 5 when the PC is off (3 of those are the wait for Apollo). In a trial with a fake BMC, the listener recovered from a cut and from a silently frozen connection, and answered the commands sent in between.
 - Gaming PC: from a full shutdown, `pc on` had Moonlight ready 87 seconds after the command, up to 30 of them spent waiting for the Wyse, which at the time only checked for commands every 30 seconds. `pc on` with the PC already running sends nothing.
+- Ad blocking: known ad and tracker domains come back as 0.0.0.0, and 21 everyday sites (banks, universities, chat, games) all resolve. With the nameserver switched on, my laptop gets its DNS from AdGuard, while the Wyse, the Proxmox host and `dev` keep their own. From the room LAN, ports 53 and 3000 are closed. The installer's install, update and remove paths also passed in a throwaway Debian container.
 - Dashboard: both devices' snapshots parse and render in the tests, and a `report` command brought a fresh snapshot from the Wyse.
 - Monitoring, with a real fault: I shut `dev` down. The alert reached my phone 13 minutes later (the 10-minute wait, plus the 5-minute check and the grouping delay), and "resolved" followed about 15 minutes after I started it again. Nothing else alerted in the first hour and 50 minutes. The workstation was off for all of it and, as intended, that didn't alert.
 - The Prometheus page answers over Tailscale and refuses connections on the LAN address. The exporter on the Proxmox host answers the Wyse and times out from my laptop.

@@ -11,6 +11,15 @@ modules:
       preferred_ip_protocol: ip4
       query_name: debian.org
       query_type: A
+  dns_blocked:  # AdGuard answers 0.0.0.0 for a blocked name
+    prober: dns
+    timeout: 5s
+    dns:
+      preferred_ip_protocol: ip4
+      query_name: doubleclick.net
+      query_type: A
+      validate_answer_rrs:
+        fail_if_none_matches_regexp: ['\sA\s+0\.0\.0\.0$']
   ntfy_health:
     prober: http
     timeout: 10s
