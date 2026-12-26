@@ -16,7 +16,7 @@ from .snapshots import Snapshot, merge_latest
 
 INITIAL_LOOKBACK = "12h"  # how far back ntfy.sh's message cache reaches
 POLL_INTERVAL_S = 60
-REPORT_WAIT_S = 75  # the Wyse checks for commands every 30 s, then needs a few seconds for the BMC
+REPORT_WAIT_S = 75  # normally a few seconds; the rest covers a slow BMC or the Wyse reconnecting to ntfy
 REPORT_POLL_S = 5
 TAILSCALE_PING_TIMEOUT = "5s"
 PANELS = (

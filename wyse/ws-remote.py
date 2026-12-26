@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Remote power control over ntfy.sh: the workstation via its BMC, the gaming PC via Wake-on-LAN.
 
-Polls a private ntfy topic for commands and answers on a second topic. Every 30
-minutes, and on a `report` command, it also publishes a status snapshot to a
-third topic for the laptop dashboard. Outbound HTTPS only.
+Keeps a live connection to a private ntfy topic for commands and answers on a second
+topic. Every 30 minutes, and on a `report` command, it also publishes a status snapshot
+to a third topic for the laptop dashboard. Outbound HTTPS only.
 
 Workstation: status | on | off (graceful) | forceoff
 Gaming PC: pc-status | pc-on
@@ -20,9 +20,12 @@ import socket
 import subprocess
 import sys
 import time
+from contextlib import closing
 from pathlib import Path
 
 CURL = ["curl", "-sS", "-m", "20"]
+# ntfy sends a keepalive every 45 s, so 2 minutes of silence means the connection is dead.
+LIVE_CURL = ["curl", "-sSNf", "--connect-timeout", "20", "--speed-limit", "1", "--speed-time", "120"]
 CONFIG_DIR = Path("/etc/homelab-oob")
 CONFIG_PATH = CONFIG_DIR / "ws-remote.conf"
 BMC_NETRC = CONFIG_DIR / "bmc.netrc"
@@ -37,8 +40,9 @@ WOL_PORT = 9
 WOL_PACKETS = 3  # UDP broadcast, so send a few in case one gets lost
 NTFY_URL = "https://ntfy.sh"
 NTFY_MAX_MESSAGE_BYTES = 4096  # bigger messages become attachments
-POLL_INTERVAL_S = 30
-FIRST_POLL_LOOKBACK = f"{POLL_INTERVAL_S + 15}s"
+STARTUP_LOOKBACK_S = 45  # catches a command sent while the service was restarting
+RECONNECT_MIN_WAIT_S = 5
+RECONNECT_MAX_WAIT_S = 60
 STATUS_INTERVAL_S = 30 * 60  # ntfy.sh allows 250 messages/day per IP, shared with the workstation
 WATCHDOG_LOG_PATH = Path("/var/lib/homelab-oob/room-watchdog.log")
 WATCHDOG_UNIT = "room-watchdog.service"
@@ -220,18 +224,27 @@ def encode_snapshot(snapshot):
     return body
 
 
-def publish(topic, text):
-    curl(["-f", "-o", "/dev/null", "--data-binary", "@-", f"{NTFY_URL}/{topic}"], text)
+def publish(topic, text, headers=()):
+    header_args = [arg for header in headers for arg in ("-H", header)]
+    curl(["-f", "-o", "/dev/null", *header_args, "--data-binary", "@-", f"{NTFY_URL}/{topic}"], text)
 
 
 def publish_snapshot(config):
     publish(config["STATUS_TOPIC"], encode_snapshot(build_snapshot(config["BMC_PUBKEY_PIN"])))
 
 
-def fetch_messages(topic, since):
-    out = curl(["-f", f"{NTFY_URL}/{topic}/json?poll=1&since={since}"])
-    events = [json.loads(line) for line in out.splitlines() if line.strip()]
-    return [event for event in events if event.get("event") == "message"]
+def stream_events(topic, since):
+    """Yield ntfy events the moment they arrive. Raises CurlError when the connection ends."""
+    url = f"{NTFY_URL}/{topic}/json?since={since}"
+    with subprocess.Popen(LIVE_CURL + [url], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) as process:
+        try:
+            for line in process.stdout:
+                yield json.loads(line)
+        except BaseException:  # also when the caller stops reading; leaving `with` waits for curl to exit
+            process.kill()
+            raise
+        reason = process.stderr.read().strip()
+    raise CurlError(f"curl exit {process.returncode}: {reason}")
 
 
 def command_signature(key, payload):
@@ -261,36 +274,66 @@ def handle_message(config, command):
     return run_command(command, config)
 
 
-def serve(config):
-    since = FIRST_POLL_LOOKBACK
-    seen_ids = set()
-    last_timestamp = 0
-    next_snapshot_at = 0
-    log(f"polling ntfy every {POLL_INTERVAL_S}s, status every {STATUS_INTERVAL_S}s")
-    while True:
+class CommandListener:
+    def __init__(self, config):
+        self.config = config
+        self.since = int(time.time()) - STARTUP_LOOKBACK_S  # the last message's ID once there is one
+        self.seen_ids = set()
+        self.last_timestamp = 0
+        self.next_snapshot_at = 0
+
+    def run(self):
+        wait_s = RECONNECT_MIN_WAIT_S
+        while True:
+            try:
+                with closing(stream_events(self.config["CMD_TOPIC"], self.since)) as events:
+                    for event in events:
+                        wait_s = RECONNECT_MIN_WAIT_S
+                        self.handle_event(event)
+            except (CurlError, ValueError, KeyError) as error:
+                log(f"disconnected, retrying in {wait_s}s: {error}")
+            time.sleep(wait_s)
+            wait_s = min(wait_s * 2, RECONNECT_MAX_WAIT_S)
+
+    def handle_event(self, event):
+        if event["event"] == "open":
+            log("connected to ntfy, waiting for commands")
+        elif event["event"] == "message" and event["id"] not in self.seen_ids:
+            self.since = event["id"]
+            self.seen_ids.add(event["id"])
+            self.reply(event["id"], self.answer(event.get("message", "")))
+        # Keepalives arrive every 45 s, so this gets checked often enough without a second thread.
+        if time.time() >= self.next_snapshot_at:
+            self.next_snapshot_at = time.time() + STATUS_INTERVAL_S
+            self.send_snapshot()
+
+    def answer(self, text):
         try:
-            for message in fetch_messages(config["CMD_TOPIC"], since):
-                since = message["id"]
-                if message["id"] in seen_ids:
-                    continue
-                seen_ids.add(message["id"])
-                try:
-                    command, last_timestamp = verify_command(
-                        config["CMD_KEY"], message.get("message", ""), last_timestamp, int(time.time()))
-                except CommandRejected as rejection:
-                    log(f"rejected command: {rejection}")
-                    publish(config["REPLY_TOPIC"], f"rejected: {rejection}")
-                    continue
-                log(f"command {command!r}")
-                answer = handle_message(config, command)
-                log(answer)
-                publish(config["REPLY_TOPIC"], answer)
-            if time.time() >= next_snapshot_at:
-                publish_snapshot(config)
-                next_snapshot_at = time.time() + STATUS_INTERVAL_S
+            command, self.last_timestamp = verify_command(
+                self.config["CMD_KEY"], text, self.last_timestamp, int(time.time()))
+        except CommandRejected as rejection:
+            return f"rejected: {rejection}"
+        log(f"command {command!r}")
+        try:
+            return handle_message(self.config, command)
         except (CurlError, ValueError, KeyError) as error:
-            log(f"poll failed: {error}")
-        time.sleep(POLL_INTERVAL_S)
+            return f"{command} failed: {error}"
+
+    # A failed publish must not end the live connection: at ntfy's daily message
+    # limit that would stop commands from being read as well.
+    def reply(self, command_id, answer):
+        log(answer)
+        try:
+            # The tag tells the sender which command this answers.
+            publish(self.config["REPLY_TOPIC"], answer, [f"Tags: {command_id}"])
+        except CurlError as error:
+            log(f"reply not sent: {error}")
+
+    def send_snapshot(self):
+        try:
+            publish_snapshot(self.config)
+        except (CurlError, ValueError, KeyError) as error:
+            log(f"snapshot not sent: {error}")
 
 
 def main():
@@ -304,7 +347,7 @@ def main():
     if not config.get("CMD_KEY"):
         log(f"CMD_KEY is not set in {CONFIG_PATH}, refusing to take commands")
         return 1
-    serve(config)
+    CommandListener(config).run()
     return 0
 
 

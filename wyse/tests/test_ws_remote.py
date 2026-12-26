@@ -119,3 +119,111 @@ def test_bad_mac_is_reported_instead_of_crashing(ws_remote, monkeypatch) -> None
 
 def test_accepts_signed_pc_commands(ws_remote, signed) -> None:
     assert ws_remote.verify_command(KEY, signed("pc-on"), 0, NOW) == ("pc-on", NOW)
+
+
+class StopListening(Exception):
+    pass
+
+
+@pytest.fixture
+def listen(ws_remote, monkeypatch):
+    """Run the listener over canned connections on a fake clock; numbers in a connection advance it."""
+
+    def run(connections, publish=lambda *args: None):
+        clock = {"now": NOW}
+        seen = SimpleNamespace(since=[], waits=[], commands=[], published=[], snapshots=[])
+        remaining = iter(connections)
+
+        def stream(topic, since):
+            seen.since.append(since)
+            try:
+                events = next(remaining)
+            except StopIteration:
+                raise StopListening from None
+            for event in events:
+                if isinstance(event, int):
+                    clock["now"] += event
+                else:
+                    yield event
+            raise ws_remote.CurlError("curl exit 28: too slow")
+
+        def record_publish(topic, text, headers=()):
+            publish(topic, text)
+            seen.published.append((topic, text, *headers))
+
+        def record_wait(seconds):
+            seen.waits.append(seconds)
+            clock["now"] += seconds
+
+        def record_snapshot(config):
+            seen.snapshots.append(clock["now"] - NOW)
+            record_publish("status", "snapshot")
+
+        monkeypatch.setattr(ws_remote, "stream_events", stream)
+        monkeypatch.setattr(ws_remote, "publish", record_publish)
+        monkeypatch.setattr(ws_remote, "publish_snapshot", record_snapshot)
+        monkeypatch.setattr(ws_remote, "run_command", lambda command, config: seen.commands.append(command) or "done")
+        monkeypatch.setattr(ws_remote.time, "time", lambda: clock["now"])
+        monkeypatch.setattr(ws_remote.time, "sleep", record_wait)
+        with pytest.raises(StopListening):
+            ws_remote.CommandListener({"CMD_TOPIC": "cmd", "REPLY_TOPIC": "reply", "CMD_KEY": KEY}).run()
+        return seen
+
+    return run
+
+
+OPEN = {"event": "open", "id": "o"}
+KEEPALIVE = {"event": "keepalive", "id": "k"}
+
+
+def message(text, message_id="m1"):
+    return {"event": "message", "id": message_id, "message": text}
+
+
+def test_a_command_is_answered_once_across_a_reconnect(listen, signed) -> None:
+    seen = listen([[OPEN, KEEPALIVE, message(signed("status"))], [OPEN, message(signed("status"))]])
+
+    assert seen.commands == ["status"]
+    assert [reply for reply in seen.published if reply[0] == "reply"] == [("reply", "done", "Tags: m1")]
+    assert seen.since == [NOW - 45, "m1", "m1"]
+
+
+def test_reconnect_wait_grows_and_resets_once_connected(listen) -> None:
+    seen = listen([[], [], [], [], [], [OPEN], []])
+
+    assert seen.waits == [5, 10, 20, 40, 60, 5, 10]
+
+
+def test_snapshots_go_out_every_half_hour_on_keepalives(listen) -> None:
+    seen = listen([[OPEN] + [45, KEEPALIVE] * 81])
+
+    assert seen.snapshots == [0, 1800, 3600]
+
+
+def test_failing_publishes_do_not_stop_commands(ws_remote, listen, signed) -> None:
+    def refuse(topic, text):
+        raise ws_remote.CurlError("curl exit 22: 429")
+
+    seen = listen([[OPEN, message(signed("on")), message(signed("status", NOW + 1), "m2")]], publish=refuse)
+
+    assert seen.commands == ["on", "status"]
+    assert seen.waits == [5]
+
+
+def test_bmc_failure_is_reported_to_the_sender(ws_remote, monkeypatch, signed) -> None:
+    def unreachable(command, config):
+        raise ws_remote.CurlError("curl exit 28: timed out")
+
+    monkeypatch.setattr(ws_remote, "run_command", unreachable)
+    monkeypatch.setattr(ws_remote.time, "time", lambda: NOW)
+
+    assert ws_remote.CommandListener({"CMD_KEY": KEY}).answer(signed("on")) == "on failed: curl exit 28: timed out"
+
+
+def test_stream_yields_lines_then_raises_when_curl_exits(ws_remote, monkeypatch) -> None:
+    monkeypatch.setattr(ws_remote, "LIVE_CURL", ["sh", "-c", """echo '{"event":"open"}'; echo gone >&2; exit 28"""])
+    events = ws_remote.stream_events("topic", 0)
+
+    assert next(events) == {"event": "open"}
+    with pytest.raises(ws_remote.CurlError, match="curl exit 28: gone"):
+        next(events)

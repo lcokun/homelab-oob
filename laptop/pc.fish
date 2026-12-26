@@ -34,25 +34,27 @@ print(payload, hmac.new(key.encode(), payload.encode(), hashlib.sha256).hexdiges
         return 1
     end
 
-    if not curl -sf -m 15 -o /dev/null -d "$signed" https://ntfy.sh/$cmd_topic
+    # Listens before sending, so the answer can't slip past. A new listener can also receive the
+    # previous answer, so only the one tagged with this command's message ID counts.
+    echo "asking the Wyse..."
+    set -l reply (bash -c '
+exec 3< <(exec curl -sSNf --max-time "$4" "https://ntfy.sh/$2/json")
+listener=$!
+trap "kill $listener 2>/dev/null" EXIT
+read -r -u 3 _ && sent=$(curl -sSf -m 15 -d "$3" "https://ntfy.sh/$1") || exit 1
+jq -nr --argjson sent "$sent" "first(inputs | select(.tags // [] | index(\$sent.id))).message" <&3
+' pc $cmd_topic $reply_topic "$signed" $reply_wait_s)
+    or begin
         echo "pc: could not reach ntfy.sh" >&2
         return 1
     end
-    echo "sent '$command', waiting for the Wyse (it polls every 30s)..."
-
-    set -l replies
-    for attempt in (seq (math $reply_wait_s / $poll_s))
-        set replies (curl -s -m 15 "https://ntfy.sh/$reply_topic/json?poll=1&since=$since" | jq -r 'select(.event == "message") | .message')
-        test (count $replies) -gt 0; and break
-        sleep $poll_s
-    end
-    if test (count $replies) -eq 0
+    if test -z "$reply"
         echo "pc: no reply after "$reply_wait_s"s (Wyse offline, or the room's uplink is down)" >&2
         return 1
     end
-    printf '%s\n' $replies
+    echo $reply
 
-    if test "$command" = on; and string match -q 'wake signal sent*' -- $replies
+    if test "$command" = on; and string match -q 'wake signal sent*' -- $reply
         echo "waiting for it to boot (usually under a minute)..."
         set -l boot_start (date +%s)
         while test (math (date +%s) - $boot_start) -lt $boot_wait_s

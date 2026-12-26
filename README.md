@@ -13,7 +13,7 @@ All of it runs on a Dell Wyse 5070 thin client (Debian 13). The first two jobs a
 ```mermaid
 flowchart LR
     me["laptop / phone<br/>(anywhere)"] -- "ws on" --> ntfy[(ntfy.sh topic)]
-    wyse -- "polls every 30s, sends alerts<br/>(outbound HTTPS only)" --> ntfy
+    wyse -- "listens for commands, sends alerts<br/>(outbound HTTPS only)" --> ntfy
     subgraph home
         zte["ISP router (gateway)"] -. "5 GHz Wi-Fi uplink" .- rt["Xiaomi AX3000T<br/>(OpenWrt)"]
         rt --- wyse["Wyse 5070"]
@@ -31,7 +31,7 @@ flowchart LR
 | Path | What it is |
 |---|---|
 | `wyse/room-watchdog.py` | Uplink watchdog, run by `wyse/room-watchdog.service`. |
-| `wyse/ws-remote.py` | Polls ntfy for signed commands, calls the BMC's Redfish API for the workstation or sends a Wake-on-LAN packet to the gaming PC, replies on a second topic, and publishes a status snapshot to a third. Run by `wyse/ws-remote.service`. |
+| `wyse/ws-remote.py` | Listens on ntfy for signed commands, calls the BMC's Redfish API for the workstation or sends a Wake-on-LAN packet to the gaming PC, replies on a second topic, and publishes a status snapshot to a third. Run by `wyse/ws-remote.service`. |
 | `wyse/bmc-metrics.*` | Saves the BMC's power state, temperatures and fan speeds for Prometheus every minute. |
 | `monitoring/` | Prometheus, Alertmanager and blackbox_exporter configs, the alert rules with their tests, and `wyse.sh`, which installs or removes all of it. |
 | `proxmox/` | Runs on the Proxmox host: `pve-metrics.py` records the VM, its backups, the storage pool and SSD health every 5 minutes. `install.sh` sets it up or removes it. |
@@ -79,7 +79,9 @@ Upload needed no shaping: the Linux Wi-Fi stack's own queueing keeps it flat. Do
 
 ### Remote power-on
 
-Rather than open a port at home, the Wyse polls a private [ntfy](https://ntfy.sh) topic over outbound HTTPS and answers on a second one. The poller remembers message IDs so a command never runs twice, and on startup it only looks back one poll interval.
+Rather than open a port at home, the Wyse keeps an outbound HTTPS connection open to a private [ntfy](https://ntfy.sh) topic, gets each command as it is sent, and answers on a second topic. ntfy sends a keepalive every 45 seconds, so after two minutes of silence the Wyse treats the connection as dead and reconnects from the last message it saw. It remembers message IDs so a command never runs twice, and on startup it only looks back 45 seconds.
+
+Each answer is tagged with the ID of the command it belongs to, and `ws` and `pc` ignore any other. They need to: a listener that connects within about a second of the previous answer can be sent that one too.
 
 Commands are signed: `on 1761380000 <HMAC-SHA256 of "on 1761380000">`, with a key that sits in the config file on the laptop and on the Wyse and nowhere else. The Wyse drops anything unsigned, anything more than two minutes off its clock, and any timestamp it has already accepted, so someone who learns the topic name can read the replies but can't send a command or replay one.
 
@@ -124,7 +126,7 @@ amtool --alertmanager.url=http://127.0.0.1:9093 silence add host=dev --duration=
 
 `homelab` shows what would otherwise take a handful of commands: the workstation's power state and whether its OS answers over Tailscale, its GPU, disk and services, the BMC's temperature and fan sensors, the router watchdog's recent log, and the Wyse's own health.
 
-Nothing at home serves it. The Wyse and the workstation each publish a JSON snapshot to a private ntfy topic every 30 minutes, and the dashboard reads the newest one per device from ntfy's cache, so it opens on the last known state straight away. Pressing `r` sends `report` to the Wyse, which publishes a fresh snapshot within one poll cycle (about 30 seconds). When the workstation is off, its last snapshot stays on screen, dimmed and marked as history.
+Nothing at home serves it. The Wyse and the workstation each publish a JSON snapshot to a private ntfy topic every 30 minutes, and the dashboard reads the newest one per device from ntfy's cache, so it opens on the last known state straight away. Pressing `r` sends `report` to the Wyse, which publishes a fresh snapshot within a few seconds. When the workstation is off, its last snapshot stays on screen, dimmed and marked as history.
 
 The interval comes from ntfy.sh's free limits: 250 messages a day per IP, and the Wyse and workstation share one. Two devices every 30 minutes is about 100 a day. Each snapshot has to fit in one 4,096-byte message, so the Wyse sends only the BMC sensors that have a reading (about 900 bytes) instead of the raw 7 to 10 KB Redfish documents.
 
@@ -147,7 +149,8 @@ The interval comes from ntfy.sh's free limits: 250 messages a day per IP, and th
 - Router login: the `wyse` session can read the uplink, and reading the Wi-Fi config, reading `/etc/shadow` and running any other command are all refused.
 - Power cut: I pulled the Wyse's plug. It booted on its own when the power came back, and both services were running 7 seconds into the boot.
 - Remote power: full cycle `ws off` → `ws status` (Off) → `ws on` → workstation boots and Sunshine is listening. Unsigned, wrongly signed, 10-minute-old and replayed commands were each refused.
-- Gaming PC: from a full shutdown, `pc on` had Moonlight ready 87 seconds after the command, up to 30 of them spent waiting for the Wyse's next poll. `pc on` with the PC already running sends nothing.
+- Live commands: `ws status` answers in about 4 seconds and `pc status` in about 5 when the PC is off (3 of those are the wait for Apollo). In a trial with a fake BMC, the listener recovered from a cut and from a silently frozen connection, and answered the commands sent in between.
+- Gaming PC: from a full shutdown, `pc on` had Moonlight ready 87 seconds after the command, up to 30 of them spent waiting for the Wyse, which at the time only checked for commands every 30 seconds. `pc on` with the PC already running sends nothing.
 - Dashboard: both devices' snapshots parse and render in the tests, and a `report` command brought a fresh snapshot from the Wyse.
 - Monitoring, with a real fault: I shut `dev` down. The alert reached my phone 13 minutes later (the 10-minute wait, plus the 5-minute check and the grouping delay), and "resolved" followed about 15 minutes after I started it again. Nothing else alerted in the first hour and 50 minutes. The workstation was off for all of it and, as intended, that didn't alert.
 - The Prometheus page answers over Tailscale and refuses connections on the LAN address. The exporter on the Proxmox host answers the Wyse and times out from my laptop.
