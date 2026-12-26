@@ -118,6 +118,8 @@ The stack shares the Wyse with the watchdog, so it's capped at 1 GB of the 4 GB 
 
 To set it up, copy the repo to the Wyse and run `sudo bash monitoring/wyse.sh install`, then `test-alert`, then `start`. `install` checks the configs, runs the alert rule tests and leaves Prometheus off, so no real alert can fire before the test alert has reached the phone. On the Proxmox host it's `bash install.sh` from a copy of `proxmox/`. Both have a `remove`.
 
+Proxmox sends its own warnings by email by default, but my ISP blocks outgoing port 25, so they never left the house. `proxmox/notify.sh` sends its warnings, errors and system mail (such as SMART reports) to the same ntfy topic instead. Successful backups and other routine notices are dropped.
+
 Before shutting `dev` down on purpose, silence it on the Wyse:
 
 ```
@@ -167,6 +169,9 @@ The interval comes from ntfy.sh's free limits: 250 messages a day per IP, and th
 - Ad blocking: known ad and tracker domains come back as 0.0.0.0, and 21 everyday sites (banks, universities, chat, games) all resolve. With the nameserver switched on, my laptop gets its DNS from AdGuard, while the Wyse, the Proxmox host and `dev` keep their own. From the room LAN, ports 53 and 3000 are closed. The installer's install, update and remove paths also passed in a throwaway Debian container.
 - Dashboard: both devices' snapshots parse and render in the tests, and a `report` command brought a fresh snapshot from the Wyse.
 - Monitoring, with a real fault: I shut `dev` down. The alert reached my phone 13 minutes later (the 10-minute wait, plus the 5-minute check and the grouping delay), and "resolved" followed about 15 minutes after I started it again. Nothing else alerted in the first hour and 50 minutes. The workstation was off for all of it and, as intended, that didn't alert.
+- Monitoring, with the Proxmox host's exporter stopped: one alert went out after the 5-minute wait, for the host itself, and none for its VM or backups.
+- Monitoring, with Prometheus itself stopped: healthchecks.io messaged my phone 63 minutes later, and again within a minute of Prometheus starting back up.
+- Proxmox to ntfy: its test message and a mail from the system's own `sendmail` both arrived, the second within seconds.
 - The Prometheus page answers over Tailscale and refuses connections on the LAN address. The exporter on the Proxmox host answers the Wyse and times out from my laptop.
 - Tests: `cd dashboard && uv run pytest -q`, and `uv run --no-project --with pytest pytest -q wyse/tests proxmox/tests` from the repo root. The alert rules have their own tests in `monitoring/alerts.test.yml`, which `wyse.sh install` runs with `promtool`.
 
@@ -176,7 +181,7 @@ The interval comes from ntfy.sh's free limits: 250 messages a day per IP, and th
 - The BMC's certificate is self-signed, so curl runs with `-k` plus `--pinnedpubkey`. The pin lives in `/etc/homelab-oob/ws-remote.conf` as `BMC_PUBKEY_PIN`, and a BMC presenting any other key is refused (curl exit 90). Get the value with `openssl s_client -connect <bmc>:443 </dev/null | openssl x509 -pubkey -noout | openssl pkey -pubin -outform der | openssl dgst -sha256 -binary | base64`, ideally from two machines, and check they agree.
 - The router login goes over plain HTTP on the room LAN. The `wyse` account's password is random and used nowhere else, and its ACL limits it to reading the uplink, restarting Wi-Fi and rebooting. Only a hash is stored on the router.
 - The router's SSH accepts keys only (dropbear `PasswordAuth` and `RootPasswordAuth` off).
-- SSH on the Wyse is key-only, with root login off.
+- SSH on the Wyse is key-only, with root login off. Debian updates install themselves through `unattended-upgrades`. It never reboots on its own, and Tailscale and AdGuard Home are updated by hand.
 - IPMI over LAN is off on the BMC, in two places. `ipmitool lan set 1 access off`, run in-band from the workstation, closes the LAN channel: an unauthenticated "Get Channel Authentication Capabilities" probe gets an answer with access on and silence with it off. UDP 623 still answered an RMCP presence ping after that, even from the tailnet, until I also unticked IPMI Over LAN under Settings → IPMI Interfaces. IPMI 2.0 hands a crackable password hash to anyone who asks, and nothing here needs it. Redfish and the web UI are unaffected, and IPMI over KCS stays on for the workstation.
 - The BMC's SSH, serial-over-SSH and VNC services are off too, which leaves 443 (web UI, the browser KVM console, Redfish) and an internal TCP 623 with no switch. The remote console runs in the browser over 443, so VNC wasn't needed.
 - The BMC only answers three LAN addresses: the router (tailnet traffic through the subnet route arrives as the router), the Wyse and my laptop. In its System Firewall a Block rule wins over an Allow rule, so an Allow for one address inside a blocked range does nothing. The allowlist is three Block ranges with gaps at the allowed addresses. From a spare address on the router the BMC is silent, while the router and the Wyse still get through.
